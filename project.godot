@@ -18,6 +18,8 @@ config/icon="res://icon.svg"
 [autoload]
 
 Project="*res://project.gd"
+AIAgent="*res://ai_agent.gd"
+AIController="*res://ai_controller.gd"
 
 [display]
 

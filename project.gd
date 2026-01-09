@@ -85,3 +85,16 @@ func setup_input():
 	var cancel_event = InputEventKey.new()
 	cancel_event.keycode = KEY_ESCAPE
 	input_map.action_add_event("ui_cancel", cancel_event)
+	
+	# AI Controls
+	var save_event = InputEventKey.new()
+	save_event.keycode = KEY_O
+	input_map.action_add_event("save_ai", save_event)
+	
+	var load_event = InputEventKey.new()
+	load_event.keycode = KEY_L
+	input_map.action_add_event("load_ai", load_event)
+	
+	var toggle_event = InputEventKey.new()
+	toggle_event.keycode = KEY_T
+	input_map.action_add_event("toggle_training", toggle_event)

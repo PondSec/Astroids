@@ -4,7 +4,10 @@ var player_scene = load("res://player.gd")
 var asteroid_scene = load("res://asteroid.gd")
 var bullet_scene = load("res://bullet.gd")
 var boss_scene = load("res://boss.gd")
+var background_scene = load("res://background.gd")
+var background
 
+var ai_controller
 var player
 var asteroids = []
 var bullets = []
@@ -49,7 +52,23 @@ func add_screen_shake(amount):
 
 func _ready():
 	randomize()
+	
+	# Hintergrund erstellen
+	background = background_scene.new()
+	add_child(background)
+	move_child(background, 0)  # Ganz nach hinten
+	
+	ai_controller = get_node("/root/AIController")
+	
 	show_start_menu()
+
+func get_camera_offset():
+	# Gibt einen leichten Offset basierend auf Spielerposition zurück
+	if player and is_instance_valid(player):
+		var screen_center = screen_size / 2
+		var offset = (player.position - screen_center) * 0.01
+		return offset
+	return Vector2.ZERO
 
 func show_start_menu():
 	in_start_menu = true
@@ -57,7 +76,11 @@ func show_start_menu():
 	level_active = false
 	menu_selection = 0
 	
-	# ALLES zurücksetzen
+	# AI Training stoppen
+	var ai_controller = get_node("/root/AIController")
+	if ai_controller:
+		ai_controller.stop_training()
+	
 	reset_game_state()
 	queue_redraw()
 
@@ -98,6 +121,13 @@ func reset_game_state():
 func start_game():
 	in_start_menu = false
 	game_running = true
+	
+	# AI Controller verbinden
+	var ai_controller = get_node("/root/AIController")
+	if ai_controller:
+		ai_controller.connect_to_game(self)
+		ai_controller.start_training()
+		ai_controller.start_agent_session()
 	
 	# Spiel zurücksetzen
 	reset_game_state()
@@ -165,7 +195,7 @@ func start_new_level():
 
 func update_difficulty():
 	if level % 2 == 0:
-		asteroid_speed_multiplier = 1.0 + (level - 1) * 0.45
+		asteroid_speed_multiplier = 1.0 + (level - 1) * 0.3
 		print("Speed increased: x", asteroid_speed_multiplier)
 	
 	base_asteroids = 6 + (level - 1) * 3
@@ -205,6 +235,112 @@ func spawn_level_asteroids():
 		spawn_asteroid(size_type)
 		current_asteroids += 1
 
+# Diese Funktion hinzufügen (nach spawn_level_asteroids() oder vor check_collisions()):
+func spawn_asteroid_fragment(pos, vel, size_type, rotation_speed = 0.0, make_larger = false):
+	var asteroid = asteroid_scene.new()
+	asteroid.position = pos
+	
+	# ALLE ASTEROIDEN GRÖSSER: Basisgrößen erhöhen
+	var base_radii = {
+		1: 50,  # Large (vorher: 40)
+		2: 35,  # Medium (vorher: 25) - WENIGER TEILE: Medium wird nicht mehr gesplittet
+		3: 20   # Small (vorher: 15)
+	}
+	
+	var base_speeds = {
+		1: 50,
+		2: 70,
+		3: 90
+	}
+	
+	# Wenn make_larger true ist, noch größer machen
+	if make_larger:
+		base_radii = {
+			1: 60,   # Extra large
+			2: 45,   # Extra medium
+			3: 30    # Extra small
+		}
+	
+	asteroid.radius = base_radii[size_type]
+	asteroid.speed = base_speeds[size_type]
+	
+	# Score basierend auf Größe setzen
+	match size_type:
+		1:  # Large
+			asteroid.score_value = 20
+		2:  # Medium
+			asteroid.score_value = 50
+		3:  # Small
+			asteroid.score_value = 100
+	
+	asteroid.size_type = size_type
+	asteroid.velocity = vel
+	asteroid.rotation_speed = rotation_speed
+	
+	# Zufällige Rotation
+	asteroid.rotation = randf_range(0, TAU)
+	
+	# ROTE ASTEROIDEN STÄRKER ZUM SPIELER: Höhere Chance für Jäger bei Fragmenten
+	if enemy_asteroids_active and randf() < 0.2:  # Erhöht auf 20%
+		asteroid.is_hunter = true
+		asteroid.hunt_speed = 1.2 + (level * 0.05)  # Stärkere Verfolgung
+		asteroid.asteroid_color = Color(1, 0.3, 0.3)
+		asteroid.rotation_speed *= 2.5  # Schnellere Rotation
+	
+	add_child(asteroid)
+	asteroids.append(asteroid)
+	
+	# Schwierigkeit anpassen
+	var level_speed_boost = (level - 1) * 8
+	asteroid.speed += level_speed_boost
+	asteroid.speed *= asteroid_speed_multiplier
+	
+	# ROTE ASTEROIDEN STÄRKER ZUM SPIELER: Extra Geschwindigkeit für Jäger
+	if asteroid.is_hunter:
+		asteroid.speed *= asteroid.hunt_speed
+		# Direkt in Richtung Spieler beschleunigen
+		var player = get_node("Player")
+		if player and is_instance_valid(player):
+			var direction = (player.global_position - asteroid.global_position).normalized()
+			asteroid.velocity = direction * asteroid.speed * 1.3  # 30% schneller
+	
+	print("Spawned fragment: size=", size_type, " speed=", asteroid.speed, " pos=", pos, " larger=", make_larger)
+
+# Diese Funktion hinzufügen (nach spawn_particle() oder am Ende der Klasse):
+func handle_asteroid_collisions():
+	# Effiziente Kollisionsprüfung mit quadratischen Distanzen
+	for i in range(asteroids.size()):
+		var asteroid1 = asteroids[i]
+		if not is_instance_valid(asteroid1) or asteroid1.is_dying:
+			continue
+		
+		# Nur mit nahen Asteroiden prüfen
+		for j in range(i + 1, asteroids.size()):
+			var asteroid2 = asteroids[j]
+			if not is_instance_valid(asteroid2) or asteroid2.is_dying:
+				continue
+			
+			# Quadratische Distanz für Performance
+			var diff = asteroid1.position - asteroid2.position
+			var distance_squared = diff.length_squared()
+			var min_distance = asteroid1.radius + asteroid2.radius
+			var min_distance_squared = min_distance * min_distance
+			
+			if distance_squared < min_distance_squared:
+				# Volle Distanz nur bei tatsächlicher Kollision berechnen
+				var distance = sqrt(distance_squared)
+				
+				# Sicherstellen, dass beide Asteroiden die Methode haben
+				if asteroid1.has_method("handle_collision_with") and asteroid2.has_method("handle_collision_with"):
+					# Rufe die Kollision auf beiden Seiten auf
+					if asteroid1.handle_collision_with(asteroid2):
+						# Screen Shake nur bei heftigen Kollisionen
+						var relative_speed = (asteroid1.velocity - asteroid2.velocity).length()
+						if relative_speed > 80:
+							add_screen_shake(relative_speed * 0.008)  # Sehr dezenter Shake
+				
+				break  # Jeder Asteroid kollidiert nur einmal pro Frame
+				
 func get_asteroid_size_type():
 	var r = randf()
 	
@@ -304,6 +440,10 @@ func _process(delta):
 				var to_player = (player.position - asteroid.position).normalized()
 				asteroid.velocity = asteroid.velocity.lerp(to_player * asteroid.speed * asteroid.hunt_speed, 0.15 * delta)
 	
+	# Asteroiden-Kollisionen berechnen (WICHTIGE NEUE ZEILE)
+	if asteroids.size() > 1:
+		handle_asteroid_collisions()
+	
 	# Check für Level-Ende
 	if level_active and asteroids.size() == 0 and not boss_active and not level_complete:
 		complete_level()
@@ -399,6 +539,8 @@ func check_collisions():
 					boss_shoot()
 				break
 
+
+
 func destroy_asteroid(asteroid, hit_pos):
 	if not is_instance_valid(asteroid):
 		if asteroids.has(asteroid):
@@ -455,6 +597,10 @@ func destroy_asteroid(asteroid, hit_pos):
 	
 	if asteroids.has(asteroid):
 		asteroids.erase(asteroid)
+		
+	var ai_controller = get_node("/root/AIController")
+	if ai_controller:
+		ai_controller.on_asteroid_destroyed()
 	
 	# Asteroid wird von seiner eigenen destroy()-Funktion gequeued
 	# (nach der minimalen Schrumpf-Animation)
@@ -512,6 +658,10 @@ func player_destroyed():
 	
 	if lives <= 0:
 		game_over()
+		# AI Controller informieren
+		var ai_controller = get_node("/root/AIController")
+		if ai_controller:
+			ai_controller.on_player_destroyed()
 	else:
 		await get_tree().create_timer(1.0).timeout
 		player.position = screen_size / 2
